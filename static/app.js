@@ -14,6 +14,14 @@ const THREAD_LIST_PARAMS = Object.freeze({
   sortDirection: "desc",
 });
 const CHAT_SETTINGS_STORAGE_KEY = "codex-web-chat-settings-v1";
+const PREDICTIONS_STORAGE_KEY = "codex-web-show-predictions-v1";
+const SAMPLE_PREDICTIONS_STORAGE_KEY = "codex-web-sample-predictions-v1";
+const PREDICTION_PROMPT = [
+  "Predict one short message the user is likely to type next in this conversation.",
+  "Write only the user's message, in their language and style, without quotes or explanation.",
+  "Do not use tools, answer the message, or invent approval for an action.",
+  "If there is no clear next message, output exactly NO_SUGGESTION.",
+].join(" ");
 const PINNED_THREADS_STORAGE_KEY = "codex-web-pinned-threads-v1";
 const MESSAGE_TIMES_STORAGE_KEY = "codex-web-message-times-v1";
 const TURN_MODELS_STORAGE_KEY = "codex-web-turn-models-v1";
@@ -169,6 +177,10 @@ const ui = {
   composer: el("composer"),
   fileInput: el("file-input"),
   prompt: el("prompt"),
+  prediction: el("prediction"),
+  predictionText: el("prediction-text"),
+  showPredictions: el("show-predictions"),
+  samplePredictions: el("sample-predictions"),
   send: el("send"),
 };
 
@@ -221,6 +233,10 @@ const state = {
   newThreadSettings: emptyChatSettings(),
   settingsOpen: false,
   composerDrafts: new Map(),
+  prediction: null,
+  predictionUnsupported: false,
+  sampleUnsupported: false,
+  composing: false,
   composerKey: "new:0",
   promptHistoryByThread: new Map(),
   promptHistoryIndexesByThread: new Map(),
@@ -495,7 +511,6 @@ function updateControls() {
   const inputRequest = selectedInputRequest();
   const blocked = selectedThreadSubmitting() || (busy && !turnId) || inputRequest?.requestDisconnected;
   updateComposerAction();
-  ui.prompt.placeholder = turnId ? "Reply or add instructions while Codex works…" : "Ask Codex…";
   ui.fileInput.disabled = blocked || forking || state.uploading || Boolean(inputRequest);
   ui.settingsToggle.disabled = !state.ready;
   ui.settingsFields.disabled = !state.ready;
@@ -512,6 +527,7 @@ function selectedTurnId() {
 }
 
 function updateComposerAction() {
+  renderPrediction();
   const busy = selectedThreadBusy();
   const turnId = selectedTurnId();
   const stopping = state.interruptingTurns.has(turnId);
@@ -790,6 +806,7 @@ function rememberThreadStatus(threadId, status) {
 
 function setThreadActivity(threadId, turnId = null) {
   if (!threadId) return;
+  if (threadId === state.threadId) clearPrediction();
   state.submittingThreads.delete(threadId);
   state.activeTurns.set(threadId, turnId || null);
   const status = state.liveThreadStatuses.get(threadId);
@@ -1257,6 +1274,85 @@ function moveComposerDraft(fromKey, toKey) {
   if (fromKey === toKey || !state.composerDrafts.has(fromKey)) return;
   state.composerDrafts.set(toKey, state.composerDrafts.get(fromKey));
   state.composerDrafts.delete(fromKey);
+}
+
+function renderPrediction() {
+  const prediction = state.prediction;
+  const visible = prediction?.text && prediction.threadId === state.threadId
+    && ui.showPredictions.checked && state.ready && !selectedThreadBusy()
+    && !selectedInputRequest() && !state.composing && !ui.prompt.value
+    && !state.attachments.length && !state.uploading;
+  ui.prediction.hidden = !visible;
+  const text = visible ? prediction.text : "";
+  if (ui.predictionText.textContent !== text) ui.predictionText.textContent = text;
+  ui.prompt.placeholder = visible ? "" : selectedTurnId() ? "Reply or add instructions while Codex works…" : "Ask Codex…";
+  if (visible) ui.prompt.setAttribute("aria-describedby", "prediction");
+  else ui.prompt.removeAttribute("aria-describedby");
+}
+
+function clearPrediction() {
+  state.prediction = null;
+  renderPrediction();
+}
+
+function unsupportedPredictionMethod(error) {
+  return error.code === -32601 || /method not found|unknown (method|variant)|unsupported method|not implemented/i.test(error.message);
+}
+
+async function requestPrediction(threadId, turn) {
+  if (!state.ready || !threadId || threadId !== state.threadId || !turn?.id
+    || turn.status !== "completed" || turn.error || !ui.showPredictions.checked
+    || state.prediction?.sourceTurnId === turn.id) return;
+  const latest = cachedThread(threadId, false)?.thread.turns?.at(-1);
+  if (latest && latest.id !== turn.id) return;
+  const prediction = { threadId, sourceTurnId: turn.id, text: "", sampling: false };
+  state.prediction = prediction;
+  renderPrediction();
+  const generation = state.connectionGeneration;
+  if (!state.predictionUnsupported) {
+    try {
+      // The response is only an acknowledgement. Text arrives in a notification.
+      await rpc("thread/prediction/request", { threadId, sourceTurnId: turn.id }, 15000);
+      return;
+    } catch (error) {
+      if (generation !== state.connectionGeneration) return;
+      if (!unsupportedPredictionMethod(error)) {
+        if (state.prediction === prediction) clearPrediction();
+        return;
+      }
+      state.predictionUnsupported = true;
+    }
+  }
+  // Some builds advertise the native method but return -32601. Sampling is
+  // a separate model call, so only make it with explicit browser opt-in.
+  if (state.prediction !== prediction) return;
+  if (!ui.samplePredictions.checked || state.sampleUnsupported) {
+    clearPrediction();
+    return;
+  }
+  prediction.sampling = true;
+  try {
+    const sample = await rpc("thread/sample", {
+      threadId, expectedTurnId: turn.id, prompt: PREDICTION_PROMPT, disableMcp: true, effort: "low",
+    }, 30000);
+    if (state.prediction !== prediction || sample?.sourceTurnId !== turn.id) return;
+    const text = typeof sample.text === "string" ? sample.text.trim() : "";
+    if (text && text !== "NO_SUGGESTION" && text.length <= 500) {
+      prediction.text = text;
+      renderPrediction();
+    }
+  } catch (error) {
+    if (generation === state.connectionGeneration && unsupportedPredictionMethod(error)) state.sampleUnsupported = true;
+    if (state.prediction === prediction) clearPrediction();
+  }
+}
+
+function acceptPrediction() {
+  if (ui.prediction.hidden || ui.prompt.value || state.composing || !state.prediction?.text) return;
+  ui.prompt.value = state.prediction.text;
+  ui.prompt.setSelectionRange(ui.prompt.value.length, ui.prompt.value.length);
+  handlePromptInput();
+  ui.prompt.focus();
 }
 
 function handlePromptInput() {
@@ -3131,6 +3227,8 @@ async function connect() {
       });
       notify("initialized", {});
       state.connectionGeneration += 1;
+      state.predictionUnsupported = false;
+      state.sampleUnsupported = false;
       state.ready = true;
       setStatus("connected", "online");
       accountControls?.connectionChanged(true);
@@ -3165,6 +3263,7 @@ async function connect() {
   socket.addEventListener("close", () => {
     if (state.ws !== socket) return;
     state.ready = false;
+    clearPrediction();
     accountControls?.connectionChanged(false);
     window.clearTimeout(state.usageRefreshTimer);
     state.activeTurns.clear();
@@ -3197,8 +3296,11 @@ function handleMessage(message) {
       if (["turn/start", "turn/steer", "thread/start", "thread/resume"].includes(pending.method)) {
         observeUsageLimitError(message.error);
       }
-      accountControls?.observeError(message.error, pending.method);
+      if (!["thread/prediction/request", "thread/sample"].includes(pending.method)) {
+        accountControls?.observeError(message.error, pending.method);
+      }
       const error = new Error(message.error.message || "Codex request failed");
+      error.code = message.error.code;
       error.data = message.error.data;
       error.codexErrorInfo = message.error.codexErrorInfo;
       pending.reject(error);
@@ -3262,6 +3364,15 @@ function reconcileThreadHistory(threadId) {
 function handleNotification(method, params) {
   accountControls?.notification(method, params);
   switch (method) {
+    case "thread/prediction/updated": {
+      const prediction = state.prediction;
+      if (!prediction || prediction.sampling || prediction.threadId !== params.threadId
+        || prediction.sourceTurnId !== params.sourceTurnId) return;
+      const result = params.result;
+      prediction.text = result?.type === "completed" && typeof result.text === "string" ? result.text.trim() : "";
+      renderPrediction();
+      return;
+    }
     case "codex-web/pins/updated":
       if (applyPinnedThreads(params)) void refreshThreads();
       return;
@@ -3354,6 +3465,7 @@ function handleNotification(method, params) {
       cacheTurnUpdate(params.threadId, params.turn || {}, "completed", true);
       removeRequestsForTurn(params.threadId, params.turn?.id);
       clearThreadActivity(params.threadId);
+      void requestPrediction(params.threadId, params.turn);
       void reconcileThreadHistory(params.threadId);
       refreshThreads();
       return;
@@ -5050,6 +5162,7 @@ async function openThread(threadId, showErrors = true) {
   saveCurrentThreadView();
   saveComposerDraft();
   const selectionId = ++state.selectionId;
+  clearPrediction();
   state.threadId = threadId;
   state.composerKey = threadComposerKey(threadId, selectionId);
   restoreComposerDraft();
@@ -5194,6 +5307,7 @@ async function forkFromResponse(entry) {
 }
 
 function beginNewThread() {
+  clearPrediction();
   closeSettingsForChatChange(null);
   saveCurrentThreadView();
   saveComposerDraft();
@@ -5277,6 +5391,7 @@ async function submitPrompt(event) {
     return;
   }
   let targetThreadId = state.threadId;
+  clearPrediction();
   clearComposerDraft(submissionComposerKey);
   state.attachments = [];
   renderAttachments();
@@ -5786,6 +5901,11 @@ function handleServerRequest(message) {
 }
 
 async function boot() {
+  try {
+    ui.showPredictions.checked = localStorage.getItem(PREDICTIONS_STORAGE_KEY) !== "false";
+    ui.samplePredictions.checked = localStorage.getItem(SAMPLE_PREDICTIONS_STORAGE_KEY) === "true";
+  } catch { /* Storage is optional. */ }
+  ui.samplePredictions.disabled = !ui.showPredictions.checked;
   loadUsageLimitWarning();
   const requestedThreadId = threadIdFromSearch(globalThis.location?.search || "");
   if (requestedThreadId) {
@@ -5822,6 +5942,14 @@ async function boot() {
 }
 
 function promptKeydown(event) {
+  if (!ui.prediction.hidden && !event.isComposing && !state.composing
+    && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey
+    && (event.key === "Tab" || event.key === "Escape")) {
+    event.preventDefault();
+    if (event.key === "Tab") acceptPrediction();
+    else clearPrediction();
+    return;
+  }
   if (navigatePromptHistory(event)) {
     event.preventDefault();
     return;
@@ -6093,6 +6221,28 @@ if (globalThis.CODEX_WEB_TEST) {
   setSettingsOpen(false, false);
   ui.fileInput.addEventListener("change", () => uploadFiles(ui.fileInput.files));
   ui.prompt.addEventListener("input", handlePromptInput);
+  ui.prediction.addEventListener("click", acceptPrediction);
+  ui.showPredictions.addEventListener("change", () => {
+    ui.samplePredictions.disabled = !ui.showPredictions.checked;
+    if (!ui.showPredictions.checked) clearPrediction();
+    try {
+      localStorage.setItem(PREDICTIONS_STORAGE_KEY, String(ui.showPredictions.checked));
+    } catch { /* Storage is optional. */ }
+  });
+  ui.samplePredictions.addEventListener("change", () => {
+    if (!ui.samplePredictions.checked && state.prediction?.sampling) clearPrediction();
+    try {
+      localStorage.setItem(SAMPLE_PREDICTIONS_STORAGE_KEY, String(ui.samplePredictions.checked));
+    } catch { /* Storage is optional. */ }
+  });
+  ui.prompt.addEventListener("compositionstart", () => {
+    state.composing = true;
+    renderPrediction();
+  });
+  ui.prompt.addEventListener("compositionend", () => {
+    state.composing = false;
+    renderPrediction();
+  });
   ui.prompt.addEventListener("keydown", promptKeydown);
   ui.prompt.addEventListener("paste", (event) => {
     const files = [...(event.clipboardData?.files || [])];

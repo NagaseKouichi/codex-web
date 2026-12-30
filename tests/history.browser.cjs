@@ -25,7 +25,7 @@ async function main() {
     });
     browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL });
     for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }, { width: 320, height: 740 }]) {
-      const page = await browser.newPage({ viewport, serviceWorkers: "block" });
+      const page = await browser.newPage({ viewport, hasTouch: viewport.width < 600, serviceWorkers: "block" });
       page.setDefaultTimeout(8000);
       const errors = [];
       const downloads = [];
@@ -111,6 +111,40 @@ async function main() {
         await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
         await page.waitForTimeout(250);
         await page.screenshot({ path: path.join(process.env.ARTIFACT_DIR, `history-${viewport.width}.png`) });
+      }
+      const prompt = page.locator("#prompt");
+      const prediction = page.locator("#prediction");
+      await prompt.press("Enter");
+      await prediction.waitFor();
+      assert.equal(await prompt.inputValue(), "");
+      await prompt.fill("Temporary draft");
+      assert.equal(await prediction.isVisible(), false);
+      await prompt.fill("");
+      await prediction.waitFor();
+      if (viewport.width < 600) await page.locator("#prediction-text").tap();
+      else await prompt.press("Tab");
+      assert.equal(await prompt.inputValue(), "请运行测试并检查结果。");
+      assert.equal(await prediction.isVisible(), false);
+      await prompt.fill("");
+      await prediction.waitFor();
+      await prompt.press("Escape");
+      assert.equal(await prediction.isVisible(), false);
+      if (viewport.width >= 600) {
+        await page.locator("#preferences-toggle").click();
+        await page.locator("#show-predictions").uncheck();
+        await page.reload();
+        await page.locator(".message").first().waitFor();
+        assert.equal(await page.locator("#show-predictions").isChecked(), false);
+        await page.locator("#preferences-toggle").click();
+        await page.locator("#show-predictions").check();
+        assert.equal(await page.locator("#sample-predictions").isChecked(), false);
+        await page.locator("#sample-predictions").check();
+        await page.locator("#preferences-close").click();
+        await prompt.fill("Test fallback");
+        await prompt.press("Enter");
+        await prediction.waitFor();
+        await prompt.press("Tab");
+        assert.equal(await prompt.inputValue(), "Check the changes");
       }
       await Promise.all(bodies);
       assert.deepEqual(errors, []);

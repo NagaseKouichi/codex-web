@@ -13,7 +13,7 @@
     <link rel="icon" href="/static/icons/app-icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
     <script src="/static/vendor/theme-275bfdae82819616.js"></script>
-    <link rel="stylesheet" href="/static/vendor/style-d81ceb3be14f2dcc.css">
+    <link rel="stylesheet" href="/static/vendor/style-b7bca54113ddabbd.css">
   </head>
   <body>
     <main id="shell" class="shell">
@@ -90,7 +90,10 @@
             <span id="selected-model">Loading…</span><span aria-hidden="true">·</span><span class="sr-only">Reasoning</span><span id="selected-reasoning">default</span>
           </div>
           <div id="attachments" class="attachments" aria-label="Attachments" hidden></div>
-          <textarea id="prompt" rows="3" placeholder="Ask Codex…"></textarea>
+          <textarea id="prompt" rows="3" aria-label="Message Codex" placeholder="Ask Codex…"></textarea>
+          <button type="button" id="prediction" hidden title="Accept suggestion (Tab). Esc to dismiss.">
+            <span id="prediction-text" dir="auto"></span><kbd>Tab</kbd>
+          </button>
           <div class="composer-tools">
             <button id="settings-toggle" class="composer-settings" type="button" aria-controls="settings-dialog" aria-expanded="false" aria-haspopup="dialog" aria-label="Model and chat settings" title="Model and chat settings" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -235,6 +238,13 @@
         </div>
         <p id="account-message" class="preferences-note" role="status" aria-live="polite"></p>
       </section>
+      <section class="preferences-body" aria-labelledby="composer-title">
+        <h3 id="composer-title">Composer</h3>
+        <label><input id="show-predictions" type="checkbox" checked> Show predictions</label>
+        <p class="preferences-note">When available, press Tab or tap the suggestion to edit it. Esc dismisses it.</p>
+        <label class="prediction-fallback"><input id="sample-predictions" type="checkbox"> Use model fallback</label>
+        <p class="preferences-note">If native predictions are unsupported, request a suggestion from the current model after each reply. This uses extra model quota.</p>
+      </section>
       <section class="preferences-body" aria-labelledby="appearance-title">
         <h3 id="appearance-title">Appearance</h3>
         <div class="theme-options" role="group" aria-label="Color theme">
@@ -256,6 +266,6 @@
     </template>
     <script src="/static/vendor/markdown-7c2f73a35be4f1e9.js" data-math-script="/static/vendor/math-35f6d5dcd9a27e66.js" data-math-style="/static/vendor/math-e62d87b6b64aac46.css" defer></script>
     <script src="/static/vendor/account-2eec9db7bf4f0697.js" defer></script>
-    <script src="/static/vendor/app-08b20f1ef6ac986a.js" defer></script>
+    <script src="/static/vendor/app-7e64554360a6f518.js" defer></script>
   </body>
 </html>

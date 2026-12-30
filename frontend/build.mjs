@@ -18,7 +18,10 @@ await build({
 
 async function writeCompressed(filename, bytes) {
   await writeFile(filename, bytes);
-  await writeFile(filename + ".gz", gzipSync(bytes, { level: 9 }));
+  const gzip = gzipSync(bytes, { level: 9 });
+  // Match the Linux CI build even when building on Windows (gzip OS field).
+  gzip[9] = 3;
+  await writeFile(filename + ".gz", gzip);
   await writeFile(filename + ".br", brotliCompressSync(bytes, {
     params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
   }));
@@ -33,6 +36,6 @@ for (const name of (await readdir(output)).sort()) {
   await writeCompressed(path.join(output, fingerprint), bytes);
   urls.set(name, `/static/vendor/${fingerprint}`);
 }
-let html = await readFile("static/index.html", "utf8");
+let html = (await readFile("static/index.html", "utf8")).replaceAll("\r\n", "\n");
 html = html.replace(/\/static\/(?:vendor\/)?([\w-]+\.(?:js|css))/g, (url, name) => urls.get(name) || url);
 await writeCompressed(path.join(output, "index.html"), Buffer.from(html));

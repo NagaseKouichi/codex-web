@@ -30,6 +30,7 @@ async def main():
     async def websocket(request):
         socket = web.WebSocketResponse()
         await socket.prepare(request)
+        native_predictions = True
         async for message in socket:
             payload = message.json()
             if "id" not in payload:
@@ -39,9 +40,33 @@ async def main():
                 result = await backend.rpc(method, payload["params"])
             elif method == "thread/list":
                 result = {"data": threads, "nextCursor": None}
-            elif method == "thread/resume":
-                assert payload["params"]["excludeTurns"] is True
+            elif method in {"thread/resume", "thread/read"}:
+                if method == "thread/resume":
+                    assert payload["params"]["excludeTurns"] is True
                 result = {"thread": next(thread for thread in threads if thread["id"] == payload["params"]["threadId"])}
+            elif method == "turn/start":
+                thread_id = payload["params"]["threadId"]
+                native_predictions = payload["params"]["input"][0].get("text") != "Test fallback"
+                turn = {"id": f"live-{payload['id']}", "status": "inProgress", "items": []}
+                await socket.send_json({"id": payload["id"], "result": {"turn": turn}})
+                turn["status"] = "completed"
+                await socket.send_json({"method": "turn/completed", "params": {"threadId": thread_id, "turn": turn}})
+                continue
+            elif method == "thread/prediction/request":
+                if not native_predictions:
+                    await socket.send_json({"id": payload["id"], "error": {
+                        "code": -32601, "message": "thread/prediction/request is not implemented yet",
+                    }})
+                    continue
+                params = payload["params"]
+                assert params["sourceTurnId"].startswith("live-")
+                await socket.send_json({"id": payload["id"], "result": {}})
+                await socket.send_json({"method": "thread/prediction/updated", "params": {
+                    **params, "result": {"type": "completed", "text": "请运行测试并检查结果。"},
+                }})
+                continue
+            elif method == "thread/sample":
+                result = {"sourceTurnId": payload["params"]["expectedTurnId"], "text": "Check the changes"}
             elif method == "config/read":
                 result = {"config": {}}
             elif method == "configRequirements/read":

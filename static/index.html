@@ -90,7 +90,10 @@
             <span id="selected-model">Loading…</span><span aria-hidden="true">·</span><span class="sr-only">Reasoning</span><span id="selected-reasoning">default</span>
           </div>
           <div id="attachments" class="attachments" aria-label="Attachments" hidden></div>
-          <textarea id="prompt" rows="3" placeholder="Ask Codex…"></textarea>
+          <textarea id="prompt" rows="3" aria-label="Message Codex" placeholder="Ask Codex…"></textarea>
+          <button type="button" id="prediction" hidden title="Accept suggestion (Tab). Esc to dismiss.">
+            <span id="prediction-text" dir="auto"></span><kbd>Tab</kbd>
+          </button>
           <div class="composer-tools">
             <button id="settings-toggle" class="composer-settings" type="button" aria-controls="settings-dialog" aria-expanded="false" aria-haspopup="dialog" aria-label="Model and chat settings" title="Model and chat settings" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -234,6 +237,13 @@
           <button id="account-cancel" type="button">Cancel sign-in</button>
         </div>
         <p id="account-message" class="preferences-note" role="status" aria-live="polite"></p>
+      </section>
+      <section class="preferences-body" aria-labelledby="composer-title">
+        <h3 id="composer-title">Composer</h3>
+        <label><input id="show-predictions" type="checkbox" checked> Show predictions</label>
+        <p class="preferences-note">When available, press Tab or tap the suggestion to edit it. Esc dismisses it.</p>
+        <label class="prediction-fallback"><input id="sample-predictions" type="checkbox"> Use model fallback</label>
+        <p class="preferences-note">If native predictions are unsupported, request a suggestion from the current model after each reply. This uses extra model quota.</p>
       </section>
       <section class="preferences-body" aria-labelledby="appearance-title">
         <h3 id="appearance-title">Appearance</h3>

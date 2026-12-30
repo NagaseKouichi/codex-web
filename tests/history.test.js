@@ -6,7 +6,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { JSDOM } = require("jsdom");
 
-function fixture(t) {
+function fixture(t, { unsupported = false, sample = null } = {}) {
   const dom = new JSDOM(fs.readFileSync(path.join(__dirname, "../static/index.html"), "utf8"), {
     url: "http://localhost/", runScripts: "outside-only",
   });
@@ -24,6 +24,16 @@ function fixture(t) {
   api.state.ws = { readyState: window.WebSocket.OPEN, send(raw) {
     const message = JSON.parse(raw);
     calls.push(message);
+    if (unsupported && message.method === "thread/prediction/request") {
+      queueMicrotask(() => api.handleMessage({ id: message.id, error: { code: -32601, message: "Not implemented yet" } }));
+      return;
+    }
+    if (message.method === "thread/sample") {
+      queueMicrotask(() => api.handleMessage({ id: message.id, ...(sample
+        ? { result: { sourceTurnId: message.params.expectedTurnId, text: sample } }
+        : { error: { code: -32601, message: "Method not found" } }) }));
+      return;
+    }
     const result = message.method === "thread/resume"
       ? { thread: structuredClone(threads.get(message.params.threadId)) }
       : { data: message.method === "thread/list" ? [...threads.values()] : [] };
@@ -61,6 +71,119 @@ async function open(app, id = "a", records = [turn(), item("latest")], cursor = 
   await promise;
   return app.cachedThread(id);
 }
+
+async function predictionFixture(t, options) {
+  const app = fixture(t, options);
+  app.state.historyChunkBytes = 0;
+  await app.openThread("a");
+  const finish = (id, status = "completed") => app.handleNotification("turn/completed", {
+    threadId: "a", turn: { id, status, items: [] },
+  });
+  const suggest = (sourceTurnId, text, threadId = "a") => app.handleNotification("thread/prediction/updated", {
+    threadId, sourceTurnId, result: { type: "completed", text },
+  });
+  const requests = () => app.calls.filter((call) => call.method === "thread/prediction/request");
+  return { ...app, finish, suggest, requests };
+}
+
+test("predictions stay separate from drafts and reappear without a new request", async (t) => {
+  const app = await predictionFixture(t);
+  const { prompt, prediction, predictionText } = app.ui;
+  app.finish("one");
+  assert.deepEqual(app.requests()[0].params, { threadId: "a", sourceTurnId: "one" });
+  prompt.value = "My own draft";
+  app.handlePromptInput();
+  app.suggest("one", "运行测试");
+  assert.equal(prediction.hidden, true);
+  assert.equal(prompt.value, "My own draft");
+  prompt.value = "";
+  app.handlePromptInput();
+  assert.equal(prediction.hidden, false);
+  assert.equal(predictionText.textContent, "运行测试");
+  assert.equal(app.state.composerDrafts.size, 0);
+  for (const modifier of ["shiftKey", "ctrlKey", "isComposing"]) {
+    app.promptKeydown({ key: "Tab", [modifier]: true, preventDefault: assert.fail });
+  }
+  assert.equal(prompt.value, "");
+  app.promptKeydown({ key: "Tab", preventDefault() {} });
+  assert.equal(prompt.value, "运行测试");
+  assert.equal(app.state.composerDrafts.get(app.state.composerKey), prompt.value);
+  assert.equal(prediction.hidden, true);
+  prompt.value = "";
+  app.handlePromptInput();
+  assert.equal(prediction.hidden, false);
+  app.promptKeydown({ key: "Escape", preventDefault() {} });
+  app.suggest("one", "late");
+  assert.equal(prediction.hidden, true);
+  assert.equal(app.requests().length, 1);
+  assert.ok(!app.calls.some((call) => call.method === "turn/start"));
+});
+
+test("ignore stale, skipped and unsuccessful predictions and respect the preference", async (t) => {
+  const app = await predictionFixture(t);
+  app.finish("interrupted", "interrupted");
+  app.finish("failed", "failed");
+  app.ui.showPredictions.checked = false;
+  app.finish("disabled");
+  assert.equal(app.requests().length, 0);
+  app.ui.showPredictions.checked = true;
+  app.finish("one");
+  app.finish("two");
+  app.suggest("one", "late");
+  app.suggest("two", "wrong chat", "b");
+  app.suggest("two", null);
+  assert.equal(app.ui.prediction.hidden, true);
+  app.suggest("two", "correct");
+  assert.equal(app.ui.prediction.hidden, false);
+  await app.openThread("b");
+  app.suggest("two", "late");
+  assert.equal(app.ui.prediction.hidden, true);
+});
+
+test("an old server receives just one probe and normal chat continues", async (t) => {
+  const app = await predictionFixture(t, { unsupported: true });
+  app.finish("one");
+  await tick();
+  app.finish("two");
+  await tick();
+  assert.equal(app.requests().length, 1);
+  assert.equal(app.ui.prediction.hidden, true);
+  assert.equal(app.ui.notice.textContent, "");
+  assert.equal(app.ui.send.disabled, false);
+  assert.ok(!app.calls.some((call) => call.method === "thread/sample"));
+  app.promptKeydown({ key: "Tab", preventDefault: assert.fail });
+  app.ui.prompt.value = "Keep chatting";
+  await app.submitPrompt({ preventDefault() {} });
+  assert.ok(app.calls.some((call) => call.method === "turn/start"));
+});
+
+test("optional fallback samples the completed turn and drops obsolete requests", async (t) => {
+  const app = await predictionFixture(t, { unsupported: true, sample: "Check the changes" });
+  app.ui.samplePredictions.checked = true;
+  app.finish("first");
+  await tick();
+  const call = app.calls.find((call) => call.method === "thread/sample");
+  assert.equal(call.params.expectedTurnId, "first");
+  assert.equal(call.params.disableMcp, true);
+  assert.equal(app.ui.predictionText.textContent, "Check the changes");
+  app.finish("second");
+  await app.openThread("b");
+  await tick();
+  assert.equal(app.ui.prediction.hidden, true);
+  assert.equal(app.requests().length, 1);
+});
+
+test("unsupported sample fallback also stops probing", async (t) => {
+  const app = await predictionFixture(t, { unsupported: true });
+  app.ui.samplePredictions.checked = true;
+  app.finish("one");
+  await tick();
+  app.finish("two");
+  await tick();
+  assert.equal(app.calls.filter((call) => call.method === "thread/sample").length, 1);
+  assert.equal(app.ui.prediction.hidden, true);
+  assert.equal(app.ui.notice.textContent, "");
+});
 
 test("a five-turn page can span several HTTP chunks", async (t) => {
   const app = fixture(t);

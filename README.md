@@ -176,6 +176,21 @@ Changing the selected model does not relabel previous responses. When an older
 turn has no recorded model, its header shows **Model unavailable**; the current
 conversation model and next-turn preference are never used as a substitute.
 
+After a successful turn in the selected chat, Codex Web can request a next
+message from the app-server. Press **Tab** or tap the gray suggestion to copy
+it into an editable draft without sending. Typing hides it and clearing the
+draft brings it back. **Esc** dismisses the suggestion for that turn.
+Turn off **Settings → Composer → Show predictions** to disable requests in
+this browser. Suggestions depend on the experimental `thread/prediction/request`
+API and may be absent. Older servers can still chat normally.
+
+Some builds expose the prediction protocol but return `-32601` (not implemented).
+**Settings → Composer → Use model fallback** is off by default. When enabled
+and the native method is unsupported, Codex Web requests a short suggestion
+through `thread/sample` using the completed turn and the thread's model.
+This uses extra model quota. The fallback does not run when native predictions
+skip a suggestion. If neither method exists, chat continues without predictions.
+
 During an active task, the composer button shows **Stop** when the text box is
 empty. Type a message or attach a file to switch it to **Reply**. Send an answer,
 correction, or additional instruction without stopping the task. Pressing Enter
