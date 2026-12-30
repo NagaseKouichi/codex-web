@@ -38,6 +38,7 @@ function fixture(t) {
       resolve({ ok: !error, status: error ? 502 : 200,
         json: async () => ({ error }), text: async () => page.text,
         headers: { get(name) { return name === "X-Codex-History-Cursor" ? page.cursor
+          : name === "X-Codex-History-Partial" ? (page.partial ? "1" : "0")
           : name === "X-Codex-History-Reset" && page.reset ? "1" : "0"; } },
       });
     } });
@@ -60,6 +61,63 @@ async function open(app, id = "a", records = [turn(), item("latest")], cursor = 
   await promise;
   return app.cachedThread(id);
 }
+
+test("a five-turn page can span several HTTP chunks", async (t) => {
+  const app = fixture(t);
+  const records = [5, 4, 3, 2, 1].flatMap((n) => [turn(String(n)), item("a" + n, "answer", String(n))]);
+  const text = page(records).text;
+  const opening = app.openThread("a");
+  await tick();
+  app.downloads[0].finish({ text: text.slice(0, 89), partial: true, cursor: "split" });
+  await tick();
+  assert.equal(app.downloads[1].cursor, "split");
+  app.downloads[1].finish({ text: text.slice(89), cursor: "older" });
+  await opening;
+  assert.equal(app.ui.messages.querySelectorAll(".agent").length, 5);
+  assert.equal(app.downloads.length, 2);
+});
+
+test("full snapshots show five newest turns and reveal five more at the top", async (t) => {
+  const app = fixture(t);
+  app.state.historyChunkBytes = 0;
+  app.threads.get("a").turns = Array.from({ length: 12 }, (_, n) => ({
+    id: String(n), status: "completed", items: [item("a" + n, String(n)).item],
+  }));
+  await app.openThread("a");
+  const texts = () => [...app.ui.messages.querySelectorAll(".agent .body")].map((node) => node.textContent);
+  assert.deepEqual(texts(), ["7", "8", "9", "10", "11"]);
+  app.state.lastMessagesScrollTop = 400;
+  app.handleMessagesScroll();
+  assert.equal(texts().length, 10);
+  assert.equal(texts()[0], "2");
+  app.ui.messages.querySelector(".history-control").click();
+  assert.equal(texts().length, 12);
+  assert.equal(app.ui.messages.querySelector(".history-control"), null);
+});
+
+test("only a completed answer folds steps and expansion survives paging", async (t) => {
+  const app = fixture(t);
+  await open(app, "a", [turn(), { turnId: "turn", item: {
+    id: "comment", type: "agentMessage", phase: "commentary", text: "Checking",
+  } }, { turnId: "turn", item: { id: "reason", type: "reasoning", summary: ["Summary"] } },
+  { turnId: "turn", item: { id: "prompt", type: "userMessage", content: [{ type: "text", text: "Hi" }] } }]);
+  const find = (selector) => app.ui.messages.querySelector(selector);
+  const answer = item("answer");
+  app.handleNotification("item/started", { threadId: "a", ...answer });
+  assert.equal(find(".steps-toggle"), null);
+  app.handleNotification("item/completed", { threadId: "a", ...answer });
+  assert.equal(app.ui.messages.querySelectorAll(".collapsed-step").length, 2);
+  assert.equal(find(".user.collapsed-step"), null);
+  find(".steps-toggle").click();
+  assert.equal(find(".reasoning-summary").open, true);
+  assert.equal(find(".collapsed-step"), null);
+  const loading = app.loadOlderHistory();
+  app.downloads.at(-1).finish(page([turn("old"), item("first", "First", "old")]));
+  await loading;
+  assert.equal(find(".steps-toggle").getAttribute("aria-expanded"), "true");
+  find(".steps-toggle").click();
+  assert.equal(find(".steps-toggle").getAttribute("aria-expanded"), "false");
+});
 
 test("opening and switching request metadata and just one recent chunk", async (t) => {
   const app = fixture(t);

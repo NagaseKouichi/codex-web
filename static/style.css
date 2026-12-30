@@ -312,6 +312,16 @@ button:disabled { cursor: default; opacity: .45; }
   cursor: pointer;
 }
 
+.collapsed-step { display: none !important; }
+.steps-toggle {
+  margin: 0 0 12px;
+  padding: 5px 9px;
+  color: var(--muted-strong);
+  font-size: .84rem;
+  cursor: pointer;
+}
+.steps-toggle::before { content: "▸"; margin-right: 6px; }
+.steps-toggle[aria-expanded="true"]::before { content: "▾"; }
 .empty { color: var(--empty); text-align: center; margin-top: 20vh; }
 .thinking-indicator {
   display: flex;

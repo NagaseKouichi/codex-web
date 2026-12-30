@@ -5,7 +5,8 @@ const MAX_ACTIVITY_CHARS = 32 * 1024;
 const PRESENT_THRESHOLD_PX = 72;
 const SCROLL_DIRECTION_EPSILON_PX = 1;
 const THREAD_CACHE_LIMIT = 8;
-const HISTORY_SCROLL_THRESHOLD_PX = 120;
+const HISTORY_SCROLL_THRESHOLD_PX = 1;
+const HISTORY_PAGE_TURNS = 5;
 const THREAD_LIST_PARAMS = Object.freeze({
   limit: 50,
   sourceKinds: ["cli", "vscode", "appServer"],
@@ -1137,6 +1138,8 @@ function cacheThreadSnapshot(thread) {
     pendingUser: previous?.pendingUser || null,
     itemAliases: previous?.itemAliases || new Map(),
     history: previous?.history || null,
+    hiddenTurns: previous?.hiddenTurns,
+    expandedSteps: previous?.expandedSteps || new Set(),
   };
   state.threadCache.set(thread.id, entry);
   rememberThreadQuestions(thread, state.historyChunkBytes > 0);
@@ -1550,6 +1553,7 @@ function syncToolActivityVisibility() {
   const shouldFollow = shouldFollowMessages();
   const hidden = !toolActivityIsVisible();
   for (const node of ui.messages.querySelectorAll(".tool-activity")) node.hidden = hidden;
+  for (const button of ui.messages.querySelectorAll(".steps-toggle")) button.updateVisibility();
   presentContentChanged(shouldFollow);
 }
 
@@ -2662,6 +2666,7 @@ function locateSearchItem(result, query) {
 function focusSearchItem(itemKey) {
   const node = state.items.get(itemKey)?.node;
   if (!node) return false;
+  if (node.classList.contains("collapsed-step")) node.stepsToggle.click();
   node.setAttribute("tabindex", "-1");
   node.classList.add("search-match");
   node.scrollIntoView?.({ behavior: "smooth", block: "center" });
@@ -2696,7 +2701,7 @@ async function openSearchResult(result, query, link) {
       return;
     }
     let match = locateSearchItem(result, query);
-    while (!match?.exact && cachedThread(result.threadId, false)?.history?.cursor) {
+    while (!match?.exact && hasOlderHistory(cachedThread(result.threadId, false))) {
       if (!await loadOlderHistory(result.threadId)) break;
       if (!isSearchSelectionCurrent(result.threadId, selectionId)) return;
       match = locateSearchItem(result, query);
@@ -3892,6 +3897,7 @@ function upsertMessage(
   if (!entry || entry.kind !== "message") {
     const node = document.createElement("article");
     node.className = `message ${role}`;
+    if (turnId) node.dataset.turnId = turnId;
     const header = document.createElement("div");
     header.className = "message-header";
     const label = document.createElement("span");
@@ -3970,6 +3976,7 @@ function upsertActivity(
   if (!entry || entry.kind !== "activity") {
     const node = document.createElement("details");
     node.className = toolActivity ? "activity tool-activity" : "activity";
+    if (turnId) node.dataset.turnId = turnId;
     node.hidden = toolActivity && !toolActivityIsVisible(threadId);
     const summary = document.createElement("summary");
     const summaryTitle = document.createElement("span");
@@ -4202,6 +4209,43 @@ function fileChangeText(item) {
   }).join("\n");
 }
 
+function foldResponseSteps(answer, threadId, turnId, itemId) {
+  if (!turnId || answer.stepsFolded) return;
+  const steps = [];
+  for (let node = answer.previousElementSibling; node?.dataset.turnId === turnId; node = node.previousElementSibling) {
+    if (!node.matches(".activity, .intermediate-message")) break;
+    steps.push(node);
+  }
+  if (!steps.length) return;
+  answer.stepsFolded = true;
+  const expanded = cachedThread(threadId, false)?.expandedSteps;
+  const key = renderedItemKey(itemId, threadId, turnId);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "steps-toggle";
+  button.updateVisibility = () => { button.hidden = steps.every((node) => node.hidden); };
+  button.updateVisibility();
+  function showSteps(open) {
+    button.setAttribute("aria-expanded", String(open));
+    button.textContent = open ? "Hide thinking" : "Show thinking";
+    for (const node of steps) {
+      node.classList.toggle("collapsed-step", !open);
+      if (open && node.classList.contains("reasoning-summary")) node.open = true;
+      node.stepsToggle = button;
+    }
+  }
+  showSteps(Boolean(expanded?.has(key)));
+  button.addEventListener("click", () => {
+    const open = button.getAttribute("aria-expanded") !== "true";
+    if (open) expanded?.add(key);
+    else expanded?.delete(key);
+    showSteps(open);
+    rememberMessagesScrollTop();
+  });
+  steps.at(-1).before(button);
+  if (!state.renderTarget && state.followPresent) jumpToPresent();
+}
+
 function renderItem(item, completed, threadId = state.threadId, turnId = null) {
   if (!item?.id || !item.type) return;
   const itemId = resolvedThreadItemId(threadId, turnId, item.id);
@@ -4228,8 +4272,8 @@ function renderItem(item, completed, threadId = state.threadId, turnId = null) {
         );
       }
       break;
-    case "agentMessage":
-      upsertMessage(
+    case "agentMessage": {
+      const node = upsertMessage(
         itemId,
         "agent",
         item.text || "",
@@ -4240,14 +4284,20 @@ function renderItem(item, completed, threadId = state.threadId, turnId = null) {
         item.phase,
         messageTime,
       );
+      node.classList.toggle("intermediate-message", item.phase === "commentary" && !item.questions?.length);
+      if (completed && item.phase === "final_answer" && item.text?.trim() && !item.questions?.length) {
+        foldResponseSteps(node, threadId, turnId, itemId);
+      }
       break;
+    }
     case "plan":
       upsertActivity(itemId, "plan", item.text || "", false, threadId, turnId, false, messageTime);
       break;
     case "reasoning": {
       const summary = reasoningText(item.summary);
       if (summary) {
-        upsertActivity(itemId, "reasoning summary", summary, false, threadId, turnId, false, messageTime);
+        const node = upsertActivity(itemId, "reasoning summary", summary, false, threadId, turnId, false, messageTime);
+        node.classList.add("reasoning-summary");
       }
       break;
     }
@@ -4345,7 +4395,20 @@ async function fetchHistoryChunk(threadId, cursor = "") {
     text: await response.text(),
     cursor: response.headers.get("X-Codex-History-Cursor") || "",
     reset: response.headers.get("X-Codex-History-Reset") === "1",
+    partial: response.headers.get("X-Codex-History-Partial") === "1",
   };
+}
+
+async function fetchHistoryPage(threadId, cursor = "") {
+  const page = await fetchHistoryChunk(threadId, cursor);
+  while (page.partial && page.cursor) {
+    const next = await fetchHistoryChunk(threadId, page.cursor);
+    if (next.reset) page.text = page.text.slice(0, page.text.lastIndexOf("\n") + 1);
+    page.text += next.text;
+    page.cursor = next.cursor;
+    page.partial = next.partial;
+  }
+  return page;
 }
 
 function historySnapshotIds(entry) {
@@ -4449,10 +4512,15 @@ function renderHistoryUpdate(entry, preservePosition = true) {
   }
 }
 
+function hasOlderHistory(entry) {
+  return Boolean(entry?.hiddenTurns || entry?.history?.cursor);
+}
+
 function renderHistoryControl() {
   ui.messages.querySelector(".history-control")?.remove();
-  const history = cachedThread(state.threadId, false)?.history;
-  if (!history || (!history.cursor && history.initialized && !history.error)) return;
+  const entry = cachedThread(state.threadId, false);
+  const history = entry?.history || { initialized: true };
+  if (!hasOlderHistory(entry) && history.initialized && !history.error) return;
   const button = document.createElement("button");
   button.className = "history-control";
   button.type = "button";
@@ -4473,12 +4541,17 @@ function renderHistoryControl() {
 async function loadOlderHistory(threadId = state.threadId) {
   const entry = cachedThread(threadId, false);
   const history = entry?.history;
+  if (entry?.hiddenTurns && !history?.loading && state.threadId === threadId) {
+    entry.hiddenTurns = Math.max(0, entry.hiddenTurns - HISTORY_PAGE_TURNS);
+    renderHistoryUpdate(entry);
+    return true;
+  }
   if (!state.ready || !history || history.loading || !history.initialized || !history.cursor) return false;
   const generation = state.connectionGeneration;
   if (ui.notice.textContent === history.error) notice("");
   history.error = "";
   history.loading = (async () => {
-    const page = await fetchHistoryChunk(threadId, history.cursor);
+    const page = await fetchHistoryPage(threadId, history.cursor);
     if (generation !== state.connectionGeneration || cachedThread(threadId, false)?.history !== history) return false;
     const current = cachedThread(threadId, false);
     history.fragment = applyHistoryChunk(current, page, true, history.fragment);
@@ -4529,6 +4602,7 @@ async function refreshPagedHistoryOnce(threadId) {
     // window could leave an unreachable gap across missed notifications.
     const entry = cacheThreadSnapshot({ ...previous?.thread, id: threadId, turns: [] });
     entry.history = newHistoryState();
+    entry.hiddenTurns = undefined;
     entry.followPresent = true;
     entry.scrollTop = 0;
   }
@@ -4543,7 +4617,7 @@ async function refreshPagedHistoryOnce(threadId) {
   if (history.loading) await history.loading;
   if (generation !== state.connectionGeneration || cachedThread(threadId, false)?.history !== history) return null;
   const beforeRequest = historySnapshotIds(cachedThread(threadId, false));
-  const page = await fetchHistoryChunk(threadId);
+  const page = await fetchHistoryPage(threadId);
   if (generation !== state.connectionGeneration || cachedThread(threadId, false)?.history !== history) return null;
   entry = cachedThread(threadId, false);
   const fragment = applyHistoryChunk(entry, page, false, "", beforeRequest);
@@ -4564,7 +4638,12 @@ async function refreshPagedHistoryOnce(threadId) {
 function renderThreadHistory(thread) {
   setThreadPromptHistory(thread);
   clearMessages();
-  const turns = thread.turns || [];
+  const entry = cachedThread(thread.id, false);
+  // Older servers can return the whole snapshot in thread/resume.
+  if (entry && (!entry.history || entry.history.initialized)) {
+    entry.hiddenTurns ??= Math.max(0, (thread.turns?.length || 0) - HISTORY_PAGE_TURNS);
+  }
+  const turns = (thread.turns || []).slice(entry?.hiddenTurns || 0);
   const fragment = document.createDocumentFragment();
   state.renderTarget = fragment;
   try {

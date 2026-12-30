@@ -23,7 +23,7 @@ async function main() {
       });
       child.once("exit", () => { clearTimeout(timeout); reject(new Error(stderr)); });
     });
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL });
     for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }, { width: 320, height: 740 }]) {
       const page = await browser.newPage({ viewport, serviceWorkers: "block" });
       page.setDefaultTimeout(8000);
@@ -42,9 +42,17 @@ async function main() {
       await page.locator("#thread-title").filter({ hasText: "History a" }).waitFor();
       await page.locator(".message").first().waitFor();
       await page.waitForTimeout(100);
-      assert.equal(downloads.length, 1, "Initial selection must fetch one chunk");
+      assert.ok(downloads.length > 1, "The first page includes a multi-chunk record");
       const initialCount = await page.locator(".message").count();
-      assert.ok(initialCount > 0 && initialCount < 48);
+      assert.equal(initialCount, 40);
+      assert.equal(await page.locator(".steps-toggle").count(), 5);
+      const toggle = page.locator(".steps-toggle").last();
+      const summary = page.locator(".reasoning-summary pre").last();
+      assert.equal(await summary.isVisible(), false);
+      await toggle.click();
+      assert.equal(await summary.isVisible(), true);
+      await toggle.click();
+      assert.equal(await summary.isVisible(), false);
       assert.match(await page.locator(".message").last().innerText(), /Message 5-7/);
 
       // A real upward wheel scroll reaches the unloaded boundary. Hold the
@@ -55,7 +63,7 @@ async function main() {
         await route.continue();
       });
       await page.locator("#messages").hover();
-      await page.mouse.wheel(0, -10000);
+      await page.mouse.wheel(0, -100000);
       await page.waitForFunction(() => document.querySelector(".history-control")?.disabled);
       const anchor = await page.locator(".message").first().evaluate((node) => ({
         text: node.querySelector(".body")?.textContent || node.textContent,
@@ -74,27 +82,19 @@ async function main() {
       assert.ok(Math.abs(anchorTop - anchor.top) < 3, `Reading position moved ${anchorTop - anchor.top}px`);
       await page.unroute("**/api/history");
 
-      // Each click is one additional chunk, including a record larger than
-      // the budget. Finish the history and check exact order and duplicates.
-      for (let i = 0; i < 50 && await page.locator(".history-control").count(); i += 1) {
-        const before = downloads.length;
-        // Playwright auto-scroll can itself load a page before clicking.
-        // Activate only the button here; real scrolling is checked above.
-        await page.locator(".history-control").evaluate((button) => button.click());
-        await page.waitForFunction(() => !document.querySelector(".history-control")?.disabled);
-        assert.equal(downloads.length, before + 1, "One action must fetch one chunk");
-      }
+      // The last page contains just the remaining turn.
       assert.equal(await page.locator(".history-control").count(), 0);
       assert.equal(await page.locator(".message").count(), 48);
       const labels = await page.locator(".message").allTextContents();
       const order = labels.map((text) => text.match(/Message (\d+-\d+)/)[1]);
       assert.deepEqual(order, Array.from({ length: 48 }, (_, i) => `${Math.floor(i / 8)}-${i % 8}`));
       assert.equal(labels.find((text) => text.includes("Message 2-4")).match(/🦜/gu).length, 2500);
-      assert.equal(await page.locator(".message-timestamp[datetime]").count(), 48);
+      assert.equal(await page.locator(".message .message-timestamp[datetime]").count(), 48);
       await page.locator("#prompt").fill("Preserve this draft");
       if (viewport.width < 600) await page.locator("#menu").click();
       await page.locator('#threads a[href="/?thread=b"]').click();
       await page.locator("#thread-title").filter({ hasText: "History b" }).waitFor();
+      await page.locator(".message").first().waitFor();
       assert.equal(await page.locator(".message").count(), initialCount);
       if (viewport.width < 600) await page.locator("#menu").click();
       const returning = page.waitForResponse((response) => (

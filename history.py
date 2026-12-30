@@ -6,6 +6,8 @@ import base64
 import hashlib
 import json
 
+HISTORY_PAGE_TURNS = 5
+
 
 def encode_cursor(cursor: dict | None) -> str:
     if cursor is None:
@@ -30,6 +32,9 @@ def decode_cursor(value: str, thread_id: str) -> dict:
         if cursor.get("stage") not in {"turn", "items"}:
             raise ValueError
         if type(cursor.get("offset")) is not int or cursor["offset"] < 0:
+            raise ValueError
+        count = cursor.get("completedTurns", 0)
+        if type(count) is not int or not 0 <= count < HISTORY_PAGE_TURNS:
             raise ValueError
         for key in ("turnCursor", "itemCursor", "digest"):
             if cursor.get(key) is not None and not isinstance(cursor[key], str):
@@ -73,7 +78,7 @@ async def read_history_chunk(rpc, cursor: dict, limit: int) -> tuple[bytes, str,
     cursor = dict(cursor)
     output = bytearray()
     reset_fragment = False
-    while cursor is not None and len(output) < limit:
+    while cursor is not None and len(output) < limit and cursor.get("completedTurns", 0) < HISTORY_PAGE_TURNS:
         if cursor["turn"] is None:
             response = await rpc("thread/turns/list", {
                 "threadId": cursor["threadId"], "limit": 1,
@@ -120,6 +125,8 @@ async def read_history_chunk(rpc, cursor: dict, limit: int) -> tuple[bytes, str,
                     {**following, "turn": None, "stage": "turn"}
                     if cursor["turnCursor"] is not None else None
                 )
+                if following:
+                    following["completedTurns"] = cursor.get("completedTurns", 0) + 1
             if not items:
                 if cursor["offset"]:
                     reset_fragment = True
@@ -148,4 +155,6 @@ async def read_history_chunk(rpc, cursor: dict, limit: int) -> tuple[bytes, str,
         cursor = following
         if cursor is not None:
             cursor.pop("digest", None)
+    if cursor and cursor.get("completedTurns") == HISTORY_PAGE_TURNS:
+        cursor.pop("completedTurns")
     return bytes(output), encode_cursor(cursor), reset_fragment

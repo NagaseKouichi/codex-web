@@ -370,12 +370,16 @@ an unset or empty value uses the default. Invalid values stop startup.
 Set it in `.env` for Docker Compose, or export it when running directly.
 Recreate the web service after a Compose change, then reload open browser tabs.
 
-Selecting or switching to a conversation downloads its newest history chunk.
-Scroll upwards near the start of the loaded messages to download another older
-chunk with the same limit. **Load older messages** also works with a keyboard
+Opening a conversation loads its five newest turns. Scroll to the top to load
+the previous five. A page may require multiple byte-limited downloads.
+**Load older messages** also works with a keyboard
 or when the loaded content is shorter than the screen. Older messages are
 inserted in order, keeping your reading position. Previously loaded messages
 stay cached while switching chats; reconnecting starts a fresh recent window.
+
+Once a final answer arrives, **Show thinking** reveals the intermediate
+commentary, reasoning summaries, plans and tool activity for that response.
+The tool visibility preference still applies.
 
 The limit counts the serialized, uncompressed history response body, including
 JSON escaping. It is enforced by the server before transfer to the browser.

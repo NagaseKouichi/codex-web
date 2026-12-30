@@ -15,6 +15,8 @@ async def main():
     backend = HistoryBackend()
     backend.turns = [
         {"id": f"turn-{turn}", "status": "completed", "items": [
+            {"id": f"reason-{turn}", "type": "reasoning", "summary": ["Checking the result."]},
+        ] + [
             {"id": f"item-{turn}-{item}", "type": "agentMessage", "phase": "final_answer",
              "text": f"Message {turn}-{item}\n\n" + ("A readable history paragraph. " * 24)
              + ("🦜" * 2500 if (turn, item) == (2, 4) else "")}

@@ -1454,10 +1454,13 @@ async def conversation_history(request: web.Request) -> web.Response:
         return web.json_response({
             "error": "Could not load history. The Codex backend must support thread/turns/list and thread/items/list.",
         }, status=502)
+    next_position = decode_cursor(continuation, thread_id)
+    partial = next_position["turn"] is not None or bool(next_position.get("completedTurns"))
     response = web.Response(body=body, content_type="application/x-ndjson", zlib_executor_size=4096, headers={
         "Cache-Control": "no-store",
         "Vary": "Accept-Encoding",
         "X-Codex-History-Cursor": continuation,
+        "X-Codex-History-Partial": "1" if partial else "0",
         "X-Codex-History-Reset": "1" if reset else "0",
     })
     # The byte budget still bounds decoded history. Compress only on the wire,

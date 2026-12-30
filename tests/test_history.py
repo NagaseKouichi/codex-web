@@ -55,6 +55,30 @@ class HistoryBackend:
 
 
 class HistoryChunkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pages_end_after_five_complete_turns_even_across_byte_splits(self):
+        backend = HistoryBackend()
+        backend.turns = [
+            {"id": str(i), "status": "completed", "items": [] if i == 7 else [
+                {"id": f"answer-{i}", "type": "agentMessage", "text": "你好" * 30}
+            ]} for i in range(12)
+        ]
+        for limit in (128, 20000):
+            cursor = ""
+            for expected in (range(11, 6, -1), range(6, 1, -1), range(1, -1, -1)):
+                content = bytearray()
+                while True:
+                    chunk, cursor, _ = await read_history_chunk(
+                        backend.rpc, decode_cursor(cursor, "chat"), limit,
+                    )
+                    content.extend(chunk)
+                    position = decode_cursor(cursor, "chat")
+                    if position["turn"] is None and not position.get("completedTurns"):
+                        break
+                rows = list(map(json.loads, content.splitlines()))
+                self.assertEqual([r["turn"]["id"] for r in rows if "turn" in r], list(map(str, expected)))
+                self.assertEqual([r["turnId"] for r in rows if "item" in r], [str(i) for i in expected if i != 7])
+            self.assertFalse(cursor)
+
     async def test_per_turn_model_metadata_is_preserved_when_the_backend_supplies_it(self):
         backend = HistoryBackend()
         backend.turns[0]["model"] = "older-model"
